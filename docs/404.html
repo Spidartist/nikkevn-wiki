@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Không tìm thấy trang</title>
+<style>
+  body { margin: 0; background: #292b31; color: #e8e6e3; font: 16px/1.6 sans-serif; }
+  main { max-width: 640px; margin: 15vh auto 0; padding: 0 16px; }
+  a { color: #9fc1ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Không tìm thấy trang</h1>
+  <p id="msg">Đang tìm trang phù hợp…</p>
+  <p><a id="home" href="/">Về Trang Chính</a></p>
+</main>
+<script>
+(function () {
+  // GitHub project pages live under /<repo>/; user/custom-domain pages live at /.
+  var segs = location.pathname.split('/').filter(Boolean);
+  var base = /\.github\.io$/.test(location.hostname) && segs.length && segs[0] !== 'wiki' ? '/' + segs[0] + '/' : '/';
+  document.getElementById('home').href = base;
+  var rest = decodeURIComponent(location.pathname.slice(base.length)).replace(/^wiki\//, '').replace(/\.html$/, '');
+  var want = rest.replace(/_/g, ' ').trim().toLowerCase();
+  var s = document.createElement('script');
+  s.src = base + 'assets/titles.js';
+  s.onload = function () {
+    var hit = (window.WIKI_TITLES || []).filter(function (t) { return t[0].toLowerCase() === want; })[0];
+    if (hit) { location.replace(base + hit[1] + location.hash); return; }
+    document.getElementById('msg').innerHTML = '';
+    var a = document.createElement('a');
+    a.href = base + 'search.html?search=' + encodeURIComponent(rest.replace(/_/g, ' '));
+    a.textContent = 'Tìm “' + rest.replace(/_/g, ' ') + '” trong wiki';
+    document.getElementById('msg').appendChild(a);
+  };
+  s.onerror = function () { document.getElementById('msg').textContent = 'Trang này không tồn tại.'; };
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
