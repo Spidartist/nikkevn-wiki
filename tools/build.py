@@ -28,6 +28,7 @@ RAW = ROOT / "raw"
 DOCS = ROOT / "docs"
 STATIC = Path(__file__).resolve().parent / "static"
 UA = "NikkeVNWikiArchiver/1.0 (static mirror; python-requests)"
+SITE_URL = os.environ.get("SITE_URL", "https://spidartist.github.io/nikkevn-wiki/")
 OFFLINE = "--offline" in sys.argv
 ARCHIVE_DATE = time.strftime("%d/%m/%Y", time.localtime((RAW / "pages.json").stat().st_mtime))
 
@@ -106,11 +107,16 @@ def rel(target, from_dir):
 
 
 # ---------------------------------------------------------------- media
-MEDIA = {}  # docs-relative path -> absolute url
+# docs-relative path -> (absolute url, raw cache path relative to raw/, mode "copy"|"webp")
+# Every file is first downloaded unchanged into raw/media/ (kept as the archive copy),
+# then PNG/JPEG are re-encoded to WebP for the site (~1/3 of the size, visually identical).
+MEDIA = {}
 GIF_VIDEO = {}  # docs-relative .gif.mp4 path -> absolute url of the GIF
+WEBP_EXT = (".png", ".jpg", ".jpeg")
+WEBP_QUALITY = 90
 
 
-def local_media(url):
+def local_media(url, convert=True):
     """Map a wikitide/miraheze media URL to a docs-relative local path (registering it for download)."""
     if url.startswith("//"):
         url = "https:" + url
@@ -119,17 +125,20 @@ def local_media(url):
         return None
     sub = urllib.parse.unquote(u.path[len(MEDIA_PREFIX):])
     parts = [re.sub(r'[\\:*?"<>|%]', lambda m: "~%02X" % ord(m.group()), seg) for seg in sub.split("/") if seg]
-    path = "images/" + "/".join(parts)
-    big_gif = sub in BIG_GIF
-    if len(str(DOCS / path)) > 220 or any(len(p) > 150 for p in parts):
+    rel_path = "/".join(parts)
+    if len(str(DOCS / "images" / rel_path)) > 210 or any(len(p) > 150 for p in parts):
         ext = os.path.splitext(parts[-1])[1][:8]
-        path = "images/_long/" + hashlib.sha1(sub.encode()).hexdigest()[:20] + ext
+        rel_path = "_long/" + hashlib.sha1(sub.encode()).hexdigest()[:20] + ext
+    path = "images/" + rel_path
     url = "https://static.wikitide.net" + MEDIA_PREFIX + urllib.parse.quote(sub)
-    if big_gif:
+    if sub in BIG_GIF:
         path += ".mp4"
         GIF_VIDEO[path] = url
-    else:
-        MEDIA[path] = url
+        return path
+    mode = "webp" if convert and os.path.splitext(sub)[1].lower() in WEBP_EXT else "copy"
+    if mode == "webp":
+        path += ".webp"
+    MEDIA[path] = (url, "media/" + rel_path, mode)
     return path
 
 
@@ -148,7 +157,7 @@ def css_rewrite(css, css_dir):
             absu = BASE + url
         elif not url.startswith("http"):
             return m.group(0)
-        lp = local_media(absu)
+        lp = local_media(absu, convert=False)  # cursors etc. must stay PNG
         if lp is None:
             u = urllib.parse.urlsplit(absu)
             if u.netloc not in (HOST, "meta.miraheze.org"):
@@ -258,7 +267,7 @@ def render(page, out_path, soup=None):
 
     # favicon / icons
     for l in head.select("link[rel~=icon], link[rel=apple-touch-icon]"):
-        lp = local_media(l["href"])
+        lp = local_media(l["href"], convert=False)
         if lp:
             l["href"] = rel(lp, from_dir)
         else:
@@ -275,14 +284,21 @@ def render(page, out_path, soup=None):
         c = m["content"]
         if c.startswith("//") or "static.wikitide.net" in c:
             lp = local_media(c)
-            if lp:
-                m["content"] = rel(lp, from_dir)
+            if lp:  # og:image needs an absolute URL
+                m["content"] = SITE_URL + urllib.parse.quote(lp, safe="/~-_.!()*',;")
 
     # media
     for img in soup.select("img"):
-        img.attrs.pop("srcset", None)
+        # Use the 2x (HiDPI) variant as the only file: sharp on 200%-scaled screens,
+        # and the browser scales it down via width/height on normal screens.
+        srcset = img.attrs.pop("srcset", None) or ""
         src = img.get("src", "")
-        lp = local_media(src) if src else None
+        hi = None
+        for part in srcset.split(","):
+            bits = part.strip().rsplit(" ", 1)
+            if len(bits) == 2 and bits[1] == "2x":
+                hi = bits[0]
+        lp = (local_media(hi) if hi else None) or (local_media(src) if src else None)
         if lp and lp.endswith(".gif.mp4"):
             v = soup.new_tag("video", src=rel(lp, from_dir), autoplay="", loop="", muted="", playsinline="",
                              preload="metadata")
@@ -410,41 +426,105 @@ def build_css():
 
 
 # ---------------------------------------------------------------- downloads
+def fetch(url, dest):
+    """Download url to dest (atomic). Returns 200, 404 or an error string."""
+    err = None
+    for i in range(4):
+        try:
+            r = S.get(url, timeout=120)
+            if r.status_code == 404:
+                return 404
+            r.raise_for_status()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.name + ".part")
+            tmp.write_bytes(r.content)
+            tmp.replace(dest)
+            return 200
+        except Exception as e:  # noqa: BLE001
+            err = e
+            time.sleep(2 * (i + 1))
+    return str(err)
+
+
+def to_webp(src, dest):
+    from PIL import Image
+    im = Image.open(src)
+    tmp = dest.with_name("tmp_" + dest.name)
+    if getattr(im, "is_animated", False):  # APNG
+        im.save(tmp, "WEBP", save_all=True, quality=WEBP_QUALITY, method=5)
+    else:
+        im.load()
+        if im.mode not in ("RGB", "RGBA"):
+            alpha = im.mode in ("P", "PA", "LA", "La", "RGBa") or "transparency" in im.info
+            im = im.convert("RGBA" if alpha else "RGB")
+        im.save(tmp, "WEBP", quality=WEBP_QUALITY, method=5, alpha_quality=100)
+    tmp.replace(dest)
+
+
+def build_media():
+    """Download every referenced file into raw/media/ and derive docs/images/ from it."""
+    todo = [(p, v) for p, v in MEDIA.items() if not (DOCS / p).exists()]
+    print(f"media: {len(MEDIA)} files, {len(todo)} to produce", flush=True)
+    if not todo:
+        return []
+    failed = []
+
+    def work(item):
+        path, (url, raw_rel, mode) = item
+        raw = RAW / raw_rel
+        if not raw.exists():
+            if OFFLINE:
+                return path, url, "offline"
+            st = fetch(url, raw)
+            if st != 200:
+                return path, url, st
+        dest = DOCS / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if mode == "webp":
+                to_webp(raw, dest)
+            else:
+                shutil.copyfile(raw, dest)
+        except Exception as e:  # noqa: BLE001
+            return path, url, f"convert: {e}"
+        return path, url, 200
+
+    with ThreadPoolExecutor(8) as ex:
+        for i, (path, url, st) in enumerate(ex.map(work, todo), 1):
+            if st != 200:
+                failed.append((path, url, st))
+                print("  FAILED", path, st, flush=True)
+            if i % 200 == 0:
+                print(f"  {i}/{len(todo)}", flush=True)
+    return failed
+
+
 def download_all(mapping, label):
     todo = [(p, u) for p, u in mapping.items() if not (DOCS / p).exists()]
     print(f"{label}: {len(mapping)} files, {len(todo)} to download", flush=True)
     if OFFLINE or not todo:
         return []
     failed = []
-
-    def dl(item):
-        path, url = item
-        for i in range(4):
-            try:
-                r = S.get(url, timeout=120)
-                if r.status_code == 404:
-                    return path, url, 404
-                r.raise_for_status()
-                dest = DOCS / path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dest.with_name(dest.name + ".part")
-                tmp.write_bytes(r.content)
-                tmp.replace(dest)
-                return path, url, 200
-            except Exception as e:  # noqa: BLE001
-                err = e
-                time.sleep(2 * (i + 1))
-        return path, url, str(err)
-
     with ThreadPoolExecutor(8) as ex:
-        for i, (path, url, st) in enumerate(ex.map(dl, todo), 1):
+        for (path, url), st in zip(todo, ex.map(lambda t: fetch(t[1], DOCS / t[0]), todo)):
             if st != 200:
                 failed.append((path, url, st))
-            if i % 200 == 0:
-                print(f"  {i}/{len(todo)}", flush=True)
-    for f in failed:
-        print("  FAILED", f)
+                print("  FAILED", path, st, flush=True)
     return failed
+
+
+def prune_images():
+    """Delete files in docs/images that no page references any more."""
+    keep = {str(DOCS / p) for p in list(MEDIA) + list(GIF_VIDEO)}
+    removed = 0
+    for f in (DOCS / "images").rglob("*"):
+        if f.is_file() and str(f) not in keep:
+            f.unlink()
+            removed += 1
+    for d in sorted((p for p in (DOCS / "images").rglob("*") if p.is_dir()), key=lambda p: -len(str(p))):
+        if not any(d.iterdir()):
+            d.rmdir()
+    print(f"pruned {removed} unreferenced files from docs/images")
 
 
 def convert_gifs():
@@ -550,13 +630,12 @@ def main():
     (DOCS / "404.html").write_text((STATIC / "404.html").read_text("utf-8"), "utf-8")
     (DOCS / ".nojekyll").write_text("", "utf-8")
 
-    est = {im["url"].split(MEDIA_PREFIX, 1)[1]: im["size"] for im in images_meta}
-    orig = [u.split(MEDIA_PREFIX, 1)[1] for u in MEDIA.values()]
-    known = [urllib.parse.unquote(o) for o in orig if urllib.parse.unquote(o) in {urllib.parse.unquote(k) for k in est}]
-    print(f"media refs: {len(MEDIA)} ({len(known)} are originals), gif->mp4: {len(GIF_VIDEO)}")
+    print(f"media refs: {len(MEDIA)}, gif->mp4: {len(GIF_VIDEO)}")
     if "--no-media" in sys.argv:
         return
-    failed = download_all(MEDIA, "media") + download_all(ASSET_RES, "css assets") + convert_gifs()
+    failed = build_media() + download_all(ASSET_RES, "css assets") + convert_gifs()
+    if not failed:
+        prune_images()
     (RAW / "failed_downloads.json").write_text(json.dumps(failed, ensure_ascii=False, indent=1), "utf-8")
     size = sum(f.stat().st_size for f in DOCS.rglob("*") if f.is_file())
     print(f"done: {len(pages)} pages, docs/ = {size / 1e6:.1f} MB")

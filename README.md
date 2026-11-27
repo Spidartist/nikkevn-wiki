@@ -14,20 +14,20 @@ Nội dung wiki theo giấy phép [CC BY-SA 4.0](https://creativecommons.org/lic
 |---|---|
 | Tìm kiếm | Chạy phía trình duyệt: gợi ý theo tên trang + tìm toàn văn (`search.html`), không phân biệt dấu. |
 | Tabber, slideshow, thu gọn/mở rộng, spoiler | Viết lại bằng JS nhỏ ([`tools/static/mirror.js`](tools/static/mirror.js)) thay cho JS của MediaWiki. |
-| Ảnh | Chỉ lưu đúng kích thước mà các trang hiển thị (ảnh gốc của wiki tổng ~9,7 GB, vượt giới hạn GitHub). Bấm vào ảnh mở bản lưu cục bộ. |
+| Ảnh | Mỗi ảnh lưu bản 2x (cho màn hình HiDPI/scale 200%) thay vì ảnh gốc (ảnh gốc của wiki tổng ~9,7 GB, vượt giới hạn 1 GB của GitHub Pages). PNG/JPEG được nén sang WebP chất lượng 90. Bấm vào ảnh mở bản lưu cục bộ. |
 | GIF lớn (burst) | GIF gốc ≥ 1 MB được chuyển thành MP4 tự phát lặp (giống GIF) để vừa giới hạn 1 GB của GitHub Pages. |
 | Sửa trang, lịch sử, đăng nhập, trang đặc biệt | Bị bỏ hoặc trỏ về wiki gốc. |
 
 ## Cập nhật lại từ wiki
 
 ```bash
-pip install requests beautifulsoup4 lxml imageio-ffmpeg
+pip install requests beautifulsoup4 lxml imageio-ffmpeg pillow
 rm -rf raw            # bỏ cache để tải lại toàn bộ
 python tools/crawl.py # tải HTML mọi trang + dump XML + metadata ảnh  -> raw/, docs/dump/
 python tools/build.py # dựng site tĩnh vào docs/ (chỉ tải ảnh còn thiếu)
 ```
 
-`raw/` (HTML gốc, GIF gốc) không được commit – xem `.gitignore`.
+`raw/` (HTML gốc, ảnh tải về nguyên bản trước khi nén WebP, GIF gốc) không được commit – xem `.gitignore`.
 
 Cấu trúc `docs/` (thư mục GitHub Pages):
 
